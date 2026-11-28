@@ -29,3 +29,5 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 动作附加上下文：如维保签发方（船东/租方）、关联的租船维保授权凭证 id
+    context: dict[str, Any] | None = None

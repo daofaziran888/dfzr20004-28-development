@@ -73,9 +73,9 @@
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
+        <label v-for="field in creatableFields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" required />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" />
         </label>
         <!-- 跨模块引用字段输入 -->
         <label v-for="ref in refFields" :key="ref" class="create-field">
@@ -89,6 +89,37 @@
           </button>
         </div>
       </form>
+    </div>
+
+    <div v-if="showActionDialog" class="modal-backdrop" data-testid="action-modal">
+      <form class="modal" @submit.prevent="submitAction">
+        <h3>{{ pendingAction }} · 行 {{ String(pendingRow?.id) }}</h3>
+        <label v-for="field in actionContextInputFields" :key="field" class="create-field">
+          <span>{{ contextFieldLabels[field] ?? field }}</span>
+          <input
+            v-model="actionContext[field]"
+            :data-testid="`action-context-${field}`"
+            :placeholder="contextPlaceholders[field] ?? field"
+          />
+        </label>
+        <p v-if="!actionContextInputFields.length" class="page-desc">该动作无需补充信息，可直接执行。</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showActionDialog = false">取消</button>
+          <button class="btn primary" data-testid="submit-action" type="submit" :disabled="creating">
+            {{ creating ? '提交中…' : '确认执行' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="showPipeline && pipelineData" class="modal-backdrop" data-testid="pipeline-modal">
+      <div class="modal">
+        <h3>{{ pipelineLabels[meta.key]?.label ?? '跨模块追溯' }}</h3>
+        <pre class="pipeline-json">{{ JSON.stringify(pipelineData, null, 2) }}</pre>
+        <div class="page-actions">
+          <button class="btn primary" type="button" @click="showPipeline = false">关闭</button>
+        </div>
+      </div>
     </div>
 
     <footer class="page-foot">
@@ -121,6 +152,32 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const showActionDialog = ref(false)
+const pendingAction = ref('')
+const pendingRow = ref<EntryRow | null>(null)
+const actionContext = ref<Record<string, string>>({})
+const showPipeline = ref(false)
+const pipelineData = ref<Record<string, unknown> | null>(null)
+
+// 快照字段由后端在签发/确认时回填，登记时不采集
+const creatableFields = computed(() =>
+  meta.fields.filter((field) => !(meta.readonlyFields ?? []).includes(field)),
+)
+
+// 动作上下文字段的中文展示
+const contextFieldLabels: Record<string, string> = {
+  issuer_side: '签发方（船东 / 租方）',
+  issuer: '签发人',
+  charter_auth_id: '租船维保授权凭证 id',
+}
+const contextPlaceholders: Record<string, string> = {
+  issuer_side: '船东 或 租方',
+  issuer: '如：船东机务老赵',
+  charter_auth_id: '租方代办小修时必填，如 1',
+}
+const actionContextInputFields = computed(
+  () => (meta.actionContextFields?.[pendingAction.value] ?? []),
+)
 
 // 跨模块引用字段（从模块配置读取）
 const refFieldMap: Record<string, string[]> = {
@@ -137,6 +194,7 @@ const refFieldMap: Record<string, string[]> = {
   weather_alert: ['route_id'],
   cargo_damage: ['voyage_id', 'cargo_manifest_id'],
   maintenance: ['vessel_id'],
+  charter_auth: ['vessel_id'],
   toll_fee: ['voyage_id', 'vessel_id'],
   ais_track: ['voyage_id', 'vessel_id'],
   incident_log: ['voyage_id', 'route_id'],
@@ -146,19 +204,26 @@ const refFieldMap: Record<string, string[]> = {
 const refFields = computed(() => refFieldMap[meta.key] ?? [])
 
 // Pipeline 面板
-const pipelineLabels: Record<string, { label: string; path: string }> = {
+const pipelineLabels: Record<string, { label: string; path: string; suffix?: string }> = {
   voyage: { label: '航次全程跟踪', path: '/api/pipeline/voyage/' },
   vessel: { label: '船舶运营全景', path: '/api/pipeline/vessel/' },
   cargo_damage: { label: '货损追溯链', path: '/api/pipeline/damage/' },
   route: { label: '航线安全状态', path: '/api/pipeline/route/' },
   cargo_manifest: { label: '运单装卸核验', path: '/api/pipeline/manifest/' },
+  maintenance: {
+    label: '维保授权校验追溯',
+    path: '/api/pipeline/maintenance/',
+    suffix: '/authorization',
+  },
 }
 
 async function loadPipeline(row: EntryRow) {
   const info = pipelineLabels[meta.key]
   if (!info) return
   try {
-    pipelineData.value = await fetchJson(`${info.path}${row.id}/full-track`)
+    pipelineData.value = await fetchJson(
+      `${info.path}${row.id}${info.suffix ?? '/full-track'}`,
+    )
     showPipeline.value = true
   } catch {
     pipelineData.value = null
@@ -166,16 +231,49 @@ async function loadPipeline(row: EntryRow) {
 }
 
 function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  createValues.value = Object.fromEntries(creatableFields.value.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }
 
-// 覆盖原 runAction 以显示 pipeline 提示
+// 动作需要附加上下文（签发方/凭证等）时先弹窗收集，否则直接执行
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  const contextFields = meta.actionContextFields?.[action] ?? []
+  pendingAction.value = action
+  pendingRow.value = row
+  if (contextFields.length) {
+    actionContext.value = Object.fromEntries(contextFields.map((field) => [field, '']))
+    showActionDialog.value = true
+    return
+  }
+  await dispatchAction(action, row, {})
+}
+
+async function submitAction() {
+  if (!pendingRow.value) return
+  creating.value = true
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const context: Record<string, string | number> = {}
+    for (const [key, value] of Object.entries(actionContext.value)) {
+      const text = value.trim()
+      if (!text) continue
+      context[key] = key === 'charter_auth_id' ? Number(text) : text
+    }
+    await dispatchAction(pendingAction.value, pendingRow.value, context)
+    showActionDialog.value = false
+  } finally {
+    creating.value = false
+  }
+}
+
+async function dispatchAction(
+  action: string,
+  row: EntryRow,
+  context: Record<string, string | number>,
+) {
+  try {
+    const result = await applyAction(meta.key, Number(row.id), action, context)
     if (!result.ok) throw new Error(result.message)
     // 执行成功后尝试刷新 pipeline 数据
     if (pipelineLabels[meta.key]) {
@@ -246,4 +344,15 @@ onMounted(reload)
 </script>
 
 <style scoped>
+.pipeline-json {
+  max-height: 60vh;
+  overflow: auto;
+  padding: 12px;
+  background: #f5f7fa;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 </style>

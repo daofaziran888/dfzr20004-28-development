@@ -18,6 +18,10 @@ export type ModuleMeta = {
   actions: string[]
   actionTargets: Record<string, string>
   metrics: string[]
+  /** 登记弹窗中只读、由系统在签发时回填的字段（如授权凭证快照）。 */
+  readonlyFields?: string[]
+  /** 执行动作时需要补充的上下文字段（如签发方、关联凭证）。 */
+  actionContextFields?: Record<string, string[]>
 }
 
 export type PageResult = {

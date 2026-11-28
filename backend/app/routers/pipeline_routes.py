@@ -36,3 +36,9 @@ def route_safety(route_id: int):
 def manifest_delivery_check(manifest_id: int):
     """运单装卸核验：运单→航次→卸货交接。"""
     return pipeline.manifest_delivery_check(manifest_id)
+
+
+@router.get("/maintenance/{maintenance_id}/authorization")
+def maintenance_authorization(maintenance_id: int):
+    """维保授权校验追溯：维保记录→租船维保授权凭证→船舶。"""
+    return pipeline.maintenance_authorization(maintenance_id)

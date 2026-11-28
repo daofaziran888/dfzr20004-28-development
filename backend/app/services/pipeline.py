@@ -233,3 +233,44 @@ def manifest_delivery_check(manifest_id: int) -> dict[str, Any]:
         "load_plans": load_plans,
         "discharges": discharges,
     }
+
+
+# ── 维保授权校验追溯 ─────────────────────────────────────────────────
+
+def maintenance_authorization(maintenance_id: int) -> dict[str, Any]:
+    """维保作业的租船维保授权校验追溯：维保记录→授权凭证→船舶。
+
+    用于机务核对一笔作业当时凭哪张凭证签发、授权范围是什么；
+    凭证当前状态可能已终止，但记录里的签发快照保持不变。
+    """
+    record = _find_one("maintenance", maintenance_id)
+    if not record:
+        return {"found": False, "maintenance_id": maintenance_id}
+
+    vessel = _find_one("vessel", record.get("vessel_id")) if record.get("vessel_id") else None
+    auth_id = record.get("charter_auth_id")
+    credential = _find_one("charter_auth", auth_id) if auth_id else None
+
+    return {
+        "found": True,
+        "maintenance_id": maintenance_id,
+        "record": {
+            "id": record.get("id"),
+            "item": record.get("维保项目"),
+            "work_kind": record.get("作业类别"),
+            "point": record.get("维保点"),
+            "slot": record.get("计划时段"),
+            "status": record.get("status"),
+            "issuer_side": record.get("签发方"),
+            "issuer": record.get("签发人"),
+            "issued_at": record.get("签发时间"),
+            "responsible_party": record.get("责任承担方"),
+            "snapshot_credential_no": record.get("授权凭证编号"),
+            "snapshot_scope": record.get("授权范围"),
+            "check_result": record.get("凭证校验结果"),
+            "abnormal": record.get("abnormal"),
+        },
+        "vessel": {"id": vessel.get("id"), "name": vessel.get("船名")} if vessel else None,
+        "credential": credential,
+        "credential_still_active": bool(credential and credential.get("status") == "生效中"),
+    }
